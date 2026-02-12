@@ -1,0 +1,761 @@
+<!DOCTYPE html>
+<html lang="th">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MC Midnight - ระบบจัดการอานม้า</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <style>
+    @import url('https://fonts.googleapis.com/css2?family=Prompt:wght@300;400;500;600;700&display=swap');
+    body { font-family: 'Prompt', sans-serif; }
+  </style>
+</head>
+<body class="bg-gray-100">
+  <div id="app"></div>
+
+  <script type="module">
+    // ========================================
+    // SUPABASE CONFIGURATION
+    // ========================================
+    // ⚠️ แก้ไข 2 บรรทัดนี้ให้ตรงกับ Supabase Project ของคุณ
+    const SUPABASE_URL = 'https://knhrueghowamfuqarpdn.supabase.co'; // เช่น https://xxxxx.supabase.co
+    const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtuaHJ1ZWdob3dhbWZ1cWFycGRuIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzA4OTUzOTIsImV4cCI6MjA4NjQ3MTM5Mn0.Vu4Jd-2_imPTwbMzu7yk5aApcMBZxik2IMIhFY4c7gw'; // anon public key
+
+    // ========================================
+    // SUPABASE CLIENT
+    // ========================================
+    class SupabaseClient {
+      constructor(url, key) {
+        this.url = url;
+        this.key = key;
+      }
+
+      async request(path, options = {}) {
+        const response = await fetch(`${this.url}/rest/v1${path}`, {
+          ...options,
+          headers: {
+            'apikey': this.key,
+            'Authorization': `Bearer ${this.key}`,
+            'Content-Type': 'application/json',
+            'Prefer': 'return=representation',
+            ...options.headers
+          }
+        });
+        
+        if (!response.ok) {
+          const error = await response.text();
+          throw new Error(`Supabase error: ${response.statusText} - ${error}`);
+        }
+        
+        return response.json();
+      }
+
+      async getMembers() {
+        return this.request('/members?order=cp.desc');
+      }
+
+      async addMember(member) {
+        return this.request('/members', {
+          method: 'POST',
+          body: JSON.stringify(member)
+        });
+      }
+
+      async updateMember(id, updates) {
+        return this.request(`/members?id=eq.${id}`, {
+          method: 'PATCH',
+          body: JSON.stringify(updates)
+        });
+      }
+
+      async deleteMember(id) {
+        return this.request(`/members?id=eq.${id}`, {
+          method: 'DELETE'
+        });
+      }
+
+      async getUsers() {
+        return this.request('/users');
+      }
+
+      async addUser(user) {
+        return this.request('/users', {
+          method: 'POST',
+          body: JSON.stringify(user)
+        });
+      }
+
+      async deleteUser(id) {
+        return this.request(`/users?id=eq.${id}`, {
+          method: 'DELETE'
+        });
+      }
+
+      async getJobCounts() {
+        return this.request('/job_counts?order=job_name');
+      }
+
+      async updateJobCount(jobName, count) {
+        const exists = await this.request(`/job_counts?job_name=eq.${encodeURIComponent(jobName)}`);
+        if (exists.length > 0) {
+          return this.request(`/job_counts?job_name=eq.${encodeURIComponent(jobName)}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ count })
+          });
+        } else {
+          return this.request('/job_counts', {
+            method: 'POST',
+            body: JSON.stringify({ job_name: jobName, count })
+          });
+        }
+      }
+    }
+
+    const supabase = new SupabaseClient(SUPABASE_URL, SUPABASE_ANON_KEY);
+
+    // ========================================
+    // APP STATE
+    // ========================================
+    let state = {
+      members: [],
+      currentUser: null,
+      loginForm: { username: '', password: '' },
+      showPassword: false,
+      view: 'dashboard',
+      editMode: {},
+      newMember: {},
+      showAddMember: false,
+      users: [],
+      loading: true,
+      jobCounts: [],
+      editJobCounts: false
+    };
+
+    // ========================================
+    // HELPER FUNCTIONS
+    // ========================================
+    const canEdit = () => state.currentUser && (state.currentUser.role === 'admin' || state.currentUser.role === 'editor');
+    const isAdmin = () => state.currentUser && state.currentUser.role === 'admin';
+
+    const getTopThree = (showNumber) => {
+      const attendedField = `show${showNumber}_attended`;
+      return state.members
+        .filter(m => !m[attendedField])
+        .sort((a, b) => b.cp - a.cp)
+        .slice(0, 3);
+    };
+
+    async function loadData() {
+      try {
+        state.loading = true;
+        render();
+        
+        const [membersData, jobsData] = await Promise.all([
+          supabase.getMembers(),
+          supabase.getJobCounts()
+        ]);
+        
+        state.members = membersData;
+        state.jobCounts = jobsData;
+        state.loading = false;
+        render();
+      } catch (error) {
+        console.error('Error loading data:', error);
+        alert('เกิดข้อผิดพลาดในการโหลดข้อมูล กรุณาตรวจสอบการตั้งค่า Supabase');
+        state.loading = false;
+        render();
+      }
+    }
+
+    async function handleLogin() {
+      try {
+        const users = await supabase.getUsers();
+        const user = users.find(u => u.username === state.loginForm.username && u.password === state.loginForm.password);
+        
+        if (user) {
+          state.currentUser = user;
+          state.loginForm = { username: '', password: '' };
+          render();
+        } else {
+          alert('ชื่อผู้ใช้หรือรหัสผ่านไม่ถูกต้อง');
+        }
+      } catch (error) {
+        console.error('Login error:', error);
+        alert('เกิดข้อผิดพลาดในการเข้าสู่ระบบ');
+      }
+    }
+
+    async function toggleAttendance(memberId, showNumber) {
+      if (!canEdit()) {
+        alert('คุณไม่มีสิทธิ์แก้ไขข้อมูล');
+        return;
+      }
+
+      const field = `show${showNumber}_attended`;
+      const member = state.members.find(m => m.id === memberId);
+      
+      try {
+        await supabase.updateMember(memberId, {
+          [field]: !member[field]
+        });
+        await loadData();
+      } catch (error) {
+        console.error('Error updating attendance:', error);
+        alert('เกิดข้อผิดพลาดในการบันทึกข้อมูล');
+      }
+    }
+
+    async function saveEdit(memberId) {
+      if (!canEdit()) return;
+      
+      try {
+        const updates = state.editMode[memberId];
+        await supabase.updateMember(memberId, updates);
+        delete state.editMode[memberId];
+        await loadData();
+      } catch (error) {
+        console.error('Error saving member:', error);
+        alert('เกิดข้อผิดพลาดในการบันทึกข้อมูล');
+      }
+    }
+
+    async function addMember() {
+      if (!canEdit()) return;
+      
+      try {
+        await supabase.addMember({
+          ...state.newMember,
+          cp: parseInt(state.newMember.cp) || 0,
+          show1_attended: false,
+          show2_attended: false,
+          show3_attended: false
+        });
+        state.newMember = {};
+        state.showAddMember = false;
+        await loadData();
+      } catch (error) {
+        console.error('Error adding member:', error);
+        alert('เกิดข้อผิดพลาดในการเพิ่มสมาชิก');
+      }
+    }
+
+    async function deleteMember(memberId) {
+      if (!isAdmin()) return;
+      if (!confirm('คุณแน่ใจหรือไม่ว่าต้องการลบสมาชิกนี้?')) return;
+      
+      try {
+        await supabase.deleteMember(memberId);
+        await loadData();
+      } catch (error) {
+        console.error('Error deleting member:', error);
+        alert('เกิดข้อผิดพลาดในการลบสมาชิก');
+      }
+    }
+
+    function exportToExcel() {
+      const headers = ['ลำดับ', 'NAME', 'ชื่อเล่น', 'อาชีพหลัก', 'CP', 'โชว์1', 'โชว์2', 'โชว์3'];
+      
+      const rows = state.members.map((m, i) => [
+        i + 1,
+        m.name || '',
+        m.nickname || '',
+        m.main_job || '',
+        m.cp || 0,
+        m.show1_attended ? 'แล้ว' : '',
+        m.show2_attended ? 'แล้ว' : '',
+        m.show3_attended ? 'แล้ว' : ''
+      ]);
+
+      const csv = [headers, ...rows].map(row => row.join(',')).join('\n');
+      const blob = new Blob(['\ufeff' + csv], { type: 'text/csv;charset=utf-8;' });
+      const link = document.createElement('a');
+      link.href = URL.createObjectURL(blob);
+      link.download = `mc_midnight_${new Date().toISOString().split('T')[0]}.csv`;
+      link.click();
+    }
+
+    async function loadUsers() {
+      if (!isAdmin()) return;
+      try {
+        state.users = await supabase.getUsers();
+        render();
+      } catch (error) {
+        console.error('Error loading users:', error);
+      }
+    }
+
+    async function saveJobCounts() {
+      if (!isAdmin()) return;
+      try {
+        for (const job of state.jobCounts) {
+          await supabase.updateJobCount(job.job_name, job.count);
+        }
+        state.editJobCounts = false;
+        alert('บันทึกสำเร็จ');
+        render();
+      } catch (error) {
+        console.error('Error saving job counts:', error);
+        alert('เกิดข้อผิดพลาดในการบันทึก');
+      }
+    }
+
+    // ========================================
+    // RENDER
+    // ========================================
+    function render() {
+      const app = document.getElementById('app');
+      
+      // Login screen
+      if (!state.currentUser) {
+        app.innerHTML = `
+          <div class="min-h-screen bg-gradient-to-br from-purple-900 via-blue-900 to-indigo-900 flex items-center justify-center p-4">
+            <div class="bg-white rounded-2xl shadow-2xl p-8 w-full max-w-md">
+              <div class="text-center mb-8">
+                <h1 class="text-3xl font-bold text-gray-800 mb-2">MC Midnight</h1>
+                <p class="text-gray-600">ระบบจัดการอานม้า</p>
+              </div>
+              
+              <div class="space-y-4">
+                <div>
+                  <label class="block text-sm font-medium text-gray-700 mb-2">ชื่อผู้ใช้</label>
+                  <input
+                    id="username"
+                    type="text"
+                    class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent"
+                    placeholder="กรอกชื่อผู้ใช้"
+                    value="${state.loginForm.username}"
+                  />
+                </div>
+                
+                <div>
+                  <label class="block text-sm font-medium text-gray-700 mb-2">รหัสผ่าน</label>
+                  <div class="relative">
+                    <input
+                      id="password"
+                      type="${state.showPassword ? 'text' : 'password'}"
+                      class="w-full px-4 py-3 border border-gray-300 rounded-lg focus:ring-2 focus:ring-purple-500 focus:border-transparent pr-12"
+                      placeholder="กรอกรหัสผ่าน"
+                      value="${state.loginForm.password}"
+                    />
+                    <button
+                      id="togglePassword"
+                      class="absolute right-3 top-1/2 -translate-y-1/2 text-gray-500 hover:text-gray-700"
+                    >
+                      ${state.showPassword ? '👁️' : '👁️‍🗨️'}
+                    </button>
+                  </div>
+                </div>
+                
+                <button
+                  id="loginBtn"
+                  class="w-full bg-gradient-to-r from-purple-600 to-blue-600 text-white py-3 rounded-lg font-semibold hover:from-purple-700 hover:to-blue-700 transition-all shadow-lg"
+                >
+                  เข้าสู่ระบบ
+                </button>
+              </div>
+              
+              <div class="mt-6 text-center text-sm text-gray-500">
+                <p>Admin เริ่มต้น: admin / admin123</p>
+              </div>
+            </div>
+          </div>
+        `;
+        
+        document.getElementById('username').addEventListener('input', (e) => {
+          state.loginForm.username = e.target.value;
+        });
+        
+        document.getElementById('password').addEventListener('input', (e) => {
+          state.loginForm.password = e.target.value;
+        });
+        
+        document.getElementById('password').addEventListener('keypress', (e) => {
+          if (e.key === 'Enter') handleLogin();
+        });
+        
+        document.getElementById('togglePassword').addEventListener('click', () => {
+          state.showPassword = !state.showPassword;
+          render();
+        });
+        
+        document.getElementById('loginBtn').addEventListener('click', handleLogin);
+        return;
+      }
+
+      // Loading screen
+      if (state.loading) {
+        app.innerHTML = `
+          <div class="min-h-screen bg-gray-100 flex items-center justify-center">
+            <div class="text-center">
+              <div class="animate-spin rounded-full h-16 w-16 border-b-4 border-purple-600 mx-auto mb-4"></div>
+              <p class="text-gray-600">กำลังโหลดข้อมูล...</p>
+            </div>
+          </div>
+        `;
+        return;
+      }
+
+      // Main app
+      const topThrees = [1, 2, 3].map(showNum => ({
+        showNum,
+        members: getTopThree(showNum)
+      }));
+
+      app.innerHTML = `
+        <div class="min-h-screen bg-gray-100">
+          <!-- Header -->
+          <div class="bg-gradient-to-r from-purple-600 to-blue-600 text-white shadow-lg">
+            <div class="max-w-7xl mx-auto px-4 py-4">
+              <div class="flex items-center justify-between flex-wrap gap-4">
+                <div>
+                  <h1 class="text-2xl font-bold">MC Midnight - ระบบจัดการอานม้า</h1>
+                  <p class="text-purple-100 text-sm mt-1">
+                    สวัสดี ${state.currentUser.username} (${state.currentUser.role === 'admin' ? 'ผู้ดูแลระบบ' : state.currentUser.role === 'editor' ? 'ผู้แก้ไข' : 'ผู้ใช้'})
+                  </p>
+                </div>
+                
+                <div class="flex gap-2 flex-wrap">
+                  <button id="dashboardBtn" class="${state.view === 'dashboard' ? 'bg-white text-purple-600' : 'bg-purple-700 hover:bg-purple-800'} px-4 py-2 rounded-lg transition-all">
+                    📊 Dashboard
+                  </button>
+                  
+                  ${isAdmin() ? `
+                    <button id="usersBtn" class="${state.view === 'users' ? 'bg-white text-purple-600' : 'bg-purple-700 hover:bg-purple-800'} px-4 py-2 rounded-lg transition-all">
+                      🛡️ จัดการผู้ใช้
+                    </button>
+                  ` : ''}
+                  
+                  <button id="logoutBtn" class="px-4 py-2 bg-red-500 hover:bg-red-600 rounded-lg transition-all">
+                    ออกจากระบบ
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="max-w-7xl mx-auto px-4 py-6">
+            ${state.view === 'dashboard' ? `
+              <!-- Top 3 Cards -->
+              <div class="grid grid-cols-1 md:grid-cols-3 gap-6 mb-6">
+                ${topThrees.map(({ showNum, members }) => `
+                  <div class="bg-white rounded-xl shadow-lg p-6">
+                    <h2 class="text-xl font-bold text-gray-800 mb-4 border-b-2 border-purple-500 pb-2">
+                      อานม้าโชว์ ${showNum}
+                    </h2>
+                    
+                    ${members.length === 0 ? `
+                      <p class="text-gray-500 text-center py-4">ทุกคนไปหมดแล้ว</p>
+                    ` : `
+                      <div class="space-y-3">
+                        ${members.map((member, idx) => `
+                          <div class="p-4 rounded-lg border-2 ${
+                            idx === 0 ? 'bg-yellow-50 border-yellow-400' :
+                            idx === 1 ? 'bg-gray-50 border-gray-400' :
+                            'bg-orange-50 border-orange-400'
+                          }">
+                            <div class="flex items-center justify-between mb-2">
+                              <div class="flex items-center gap-2">
+                                <span class="text-2xl">
+                                  ${idx === 0 ? '🥇' : idx === 1 ? '🥈' : '🥉'}
+                                </span>
+                                <div>
+                                  <p class="font-bold text-gray-800">${member.nickname || member.name}</p>
+                                  <p class="text-sm text-gray-600">${member.main_job || '-'}</p>
+                                </div>
+                              </div>
+                              
+                              <div class="text-right">
+                                <p class="text-2xl font-bold text-purple-600">${member.cp}</p>
+                                <p class="text-xs text-gray-500">CP</p>
+                              </div>
+                            </div>
+                            
+                            ${canEdit() ? `
+                              <button
+                                onclick="toggleAttendance(${member.id}, ${showNum})"
+                                class="w-full mt-2 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg transition-all flex items-center justify-center gap-2"
+                              >
+                                ✓ ติ๊กว่าไปแล้ว
+                              </button>
+                            ` : ''}
+                          </div>
+                        `).join('')}
+                      </div>
+                    `}
+                  </div>
+                `).join('')}
+              </div>
+
+              <!-- Actions -->
+              <div class="flex gap-4 mb-6 flex-wrap">
+                ${canEdit() ? `
+                  <button id="addMemberBtn" class="px-6 py-3 bg-green-500 hover:bg-green-600 text-white rounded-lg transition-all flex items-center gap-2 shadow-lg">
+                    ➕ เพิ่มสมาชิกใหม่
+                  </button>
+                ` : ''}
+                
+                <button id="exportBtn" class="px-6 py-3 bg-blue-500 hover:bg-blue-600 text-white rounded-lg transition-all flex items-center gap-2 shadow-lg">
+                  📥 Export Excel
+                </button>
+              </div>
+
+              <!-- Members Table -->
+              <div class="bg-white rounded-xl shadow-lg overflow-hidden">
+                <div class="overflow-x-auto">
+                  <table class="w-full">
+                    <thead class="bg-gradient-to-r from-purple-600 to-blue-600 text-white">
+                      <tr>
+                        <th class="px-4 py-3 text-left">#</th>
+                        <th class="px-4 py-3 text-left">ชื่อ</th>
+                        <th class="px-4 py-3 text-left">ชื่อเล่น</th>
+                        <th class="px-4 py-3 text-left">อาชีพ</th>
+                        <th class="px-4 py-3 text-right">CP</th>
+                        <th class="px-4 py-3 text-center">โชว์1</th>
+                        <th class="px-4 py-3 text-center">โชว์2</th>
+                        <th class="px-4 py-3 text-center">โชว์3</th>
+                        ${canEdit() ? '<th class="px-4 py-3 text-center">จัดการ</th>' : ''}
+                      </tr>
+                    </thead>
+                    <tbody class="divide-y divide-gray-200">
+                      ${state.members.map((member, idx) => `
+                        <tr class="hover:bg-gray-50">
+                          <td class="px-4 py-3">${idx + 1}</td>
+                          <td class="px-4 py-3">${member.name || '-'}</td>
+                          <td class="px-4 py-3">${member.nickname || '-'}</td>
+                          <td class="px-4 py-3">${member.main_job || '-'}</td>
+                          <td class="px-4 py-3 text-right">
+                            <span class="font-bold text-purple-600">${member.cp}</span>
+                          </td>
+                          <td class="px-4 py-3 text-center">
+                            ${member.show1_attended ? 
+                              '<span class="inline-block px-3 py-1 bg-green-100 text-green-800 rounded-full text-sm">✓</span>' : 
+                              '<span class="inline-block px-3 py-1 bg-gray-100 text-gray-400 rounded-full text-sm">-</span>'
+                            }
+                          </td>
+                          <td class="px-4 py-3 text-center">
+                            ${member.show2_attended ? 
+                              '<span class="inline-block px-3 py-1 bg-green-100 text-green-800 rounded-full text-sm">✓</span>' : 
+                              '<span class="inline-block px-3 py-1 bg-gray-100 text-gray-400 rounded-full text-sm">-</span>'
+                            }
+                          </td>
+                          <td class="px-4 py-3 text-center">
+                            ${member.show3_attended ? 
+                              '<span class="inline-block px-3 py-1 bg-green-100 text-green-800 rounded-full text-sm">✓</span>' : 
+                              '<span class="inline-block px-3 py-1 bg-gray-100 text-gray-400 rounded-full text-sm">-</span>'
+                            }
+                          </td>
+                          ${canEdit() ? `
+                            <td class="px-4 py-3 text-center">
+                              <button onclick="editMember(${member.id})" class="px-3 py-1 bg-blue-500 hover:bg-blue-600 text-white rounded">
+                                ✏️
+                              </button>
+                              ${isAdmin() ? `
+                                <button onclick="deleteMember(${member.id})" class="px-3 py-1 bg-red-500 hover:bg-red-600 text-white rounded ml-1">
+                                  🗑️
+                                </button>
+                              ` : ''}
+                            </td>
+                          ` : ''}
+                        </tr>
+                      `).join('')}
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            ` : state.view === 'users' && isAdmin() ? `
+              <!-- User Management -->
+              <div class="bg-white rounded-xl shadow-lg p-6">
+                <h2 class="text-2xl font-bold mb-4">จัดการผู้ใช้</h2>
+                
+                <button id="addUserBtn" class="mb-4 px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded-lg">
+                  ➕ เพิ่มผู้ใช้ใหม่
+                </button>
+                
+                <table class="w-full">
+                  <thead class="bg-gray-100">
+                    <tr>
+                      <th class="px-4 py-3 text-left">ชื่อผู้ใช้</th>
+                      <th class="px-4 py-3 text-left">สิทธิ์</th>
+                      <th class="px-4 py-3 text-center">จัดการ</th>
+                    </tr>
+                  </thead>
+                  <tbody class="divide-y divide-gray-200">
+                    ${state.users.map(user => `
+                      <tr>
+                        <td class="px-4 py-3">${user.username}</td>
+                        <td class="px-4 py-3">
+                          <span class="px-3 py-1 rounded-full text-sm ${
+                            user.role === 'admin' ? 'bg-red-100 text-red-800' :
+                            user.role === 'editor' ? 'bg-blue-100 text-blue-800' :
+                            'bg-gray-100 text-gray-800'
+                          }">
+                            ${user.role === 'admin' ? 'ผู้ดูแลระบบ' : user.role === 'editor' ? 'ผู้แก้ไข' : 'ผู้ใช้'}
+                          </span>
+                        </td>
+                        <td class="px-4 py-3 text-center">
+                          ${user.username !== 'admin' ? `
+                            <button onclick="deleteUser(${user.id})" class="px-3 py-1 bg-red-500 hover:bg-red-600 text-white rounded">
+                              ลบ
+                            </button>
+                          ` : ''}
+                        </td>
+                      </tr>
+                    `).join('')}
+                  </tbody>
+                </table>
+              </div>
+            ` : ''}
+          </div>
+        </div>
+
+        ${state.showAddMember ? `
+          <div class="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center p-4 z-50" id="addMemberModal">
+            <div class="bg-white rounded-xl p-6 max-w-2xl w-full max-h-[90vh] overflow-y-auto">
+              <h2 class="text-2xl font-bold mb-4">เพิ่มสมาชิกใหม่</h2>
+              
+              <div class="grid grid-cols-2 gap-4 mb-4">
+                <div>
+                  <label class="block text-sm font-medium mb-1">ชื่อ</label>
+                  <input id="newName" type="text" class="w-full px-3 py-2 border border-gray-300 rounded" value="${state.newMember.name || ''}">
+                </div>
+                <div>
+                  <label class="block text-sm font-medium mb-1">ชื่อเล่น</label>
+                  <input id="newNickname" type="text" class="w-full px-3 py-2 border border-gray-300 rounded" value="${state.newMember.nickname || ''}">
+                </div>
+                <div>
+                  <label class="block text-sm font-medium mb-1">อาชีพหลัก</label>
+                  <input id="newMainJob" type="text" class="w-full px-3 py-2 border border-gray-300 rounded" value="${state.newMember.main_job || ''}">
+                </div>
+                <div>
+                  <label class="block text-sm font-medium mb-1">CP</label>
+                  <input id="newCP" type="number" class="w-full px-3 py-2 border border-gray-300 rounded" value="${state.newMember.cp || ''}">
+                </div>
+              </div>
+              
+              <div class="flex gap-2 justify-end">
+                <button id="cancelAddBtn" class="px-4 py-2 bg-gray-500 hover:bg-gray-600 text-white rounded">
+                  ยกเลิก
+                </button>
+                <button id="confirmAddBtn" class="px-4 py-2 bg-green-500 hover:bg-green-600 text-white rounded">
+                  เพิ่ม
+                </button>
+              </div>
+            </div>
+          </div>
+        ` : ''}
+      `;
+
+      // Event listeners
+      const dashboardBtn = document.getElementById('dashboardBtn');
+      if (dashboardBtn) {
+        dashboardBtn.addEventListener('click', () => {
+          state.view = 'dashboard';
+          render();
+        });
+      }
+
+      const usersBtn = document.getElementById('usersBtn');
+      if (usersBtn) {
+        usersBtn.addEventListener('click', () => {
+          state.view = 'users';
+          loadUsers();
+        });
+      }
+
+      const logoutBtn = document.getElementById('logoutBtn');
+      if (logoutBtn) {
+        logoutBtn.addEventListener('click', () => {
+          state.currentUser = null;
+          render();
+        });
+      }
+
+      const addMemberBtn = document.getElementById('addMemberBtn');
+      if (addMemberBtn) {
+        addMemberBtn.addEventListener('click', () => {
+          state.showAddMember = true;
+          render();
+        });
+      }
+
+      const exportBtn = document.getElementById('exportBtn');
+      if (exportBtn) {
+        exportBtn.addEventListener('click', exportToExcel);
+      }
+
+      if (state.showAddMember) {
+        document.getElementById('newName').addEventListener('input', (e) => {
+          state.newMember.name = e.target.value;
+        });
+        document.getElementById('newNickname').addEventListener('input', (e) => {
+          state.newMember.nickname = e.target.value;
+        });
+        document.getElementById('newMainJob').addEventListener('input', (e) => {
+          state.newMember.main_job = e.target.value;
+        });
+        document.getElementById('newCP').addEventListener('input', (e) => {
+          state.newMember.cp = e.target.value;
+        });
+        
+        document.getElementById('cancelAddBtn').addEventListener('click', () => {
+          state.showAddMember = false;
+          state.newMember = {};
+          render();
+        });
+        
+        document.getElementById('confirmAddBtn').addEventListener('click', addMember);
+      }
+
+      const addUserBtn = document.getElementById('addUserBtn');
+      if (addUserBtn) {
+        addUserBtn.addEventListener('click', async () => {
+          const username = prompt('ชื่อผู้ใช้:');
+          if (!username) return;
+          const password = prompt('รหัสผ่าน:');
+          if (!password) return;
+          const role = prompt('สิทธิ์ (admin/editor/user):');
+          if (!role || !['admin', 'editor', 'user'].includes(role)) {
+            alert('กรุณาระบุสิทธิ์ที่ถูกต้อง');
+            return;
+          }
+          
+          try {
+            await supabase.addUser({ username, password, role });
+            await loadUsers();
+            alert('เพิ่มผู้ใช้สำเร็จ');
+          } catch (error) {
+            console.error('Error adding user:', error);
+            alert('เกิดข้อผิดพลาดในการเพิ่มผู้ใช้');
+          }
+        });
+      }
+    }
+
+    // Global functions for onclick handlers
+    window.toggleAttendance = toggleAttendance;
+    window.editMember = (memberId) => {
+      const member = state.members.find(m => m.id === memberId);
+      const newCP = prompt('CP ใหม่:', member.cp);
+      if (newCP !== null) {
+        supabase.updateMember(memberId, { cp: parseInt(newCP) || 0 })
+          .then(() => loadData())
+          .catch(err => alert('เกิดข้อผิดพลาด'));
+      }
+    };
+    window.deleteMember = deleteMember;
+    window.deleteUser = async (userId) => {
+      if (!confirm('คุณแน่ใจหรือไม่ว่าต้องการลบผู้ใช้นี้?')) return;
+      try {
+        await supabase.deleteUser(userId);
+        await loadUsers();
+      } catch (error) {
+        console.error('Error deleting user:', error);
+        alert('เกิดข้อผิดพลาดในการลบผู้ใช้');
+      }
+    };
+
+    // Initialize
+    loadData();
+  </script>
+</body>
+</html>
